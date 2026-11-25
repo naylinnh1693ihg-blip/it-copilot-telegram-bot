@@ -302,7 +302,10 @@ function dayMonthSchema(_field: FieldDefinition) {
       return packBirthday(String(value.day ?? ""), String(value.month ?? ""), String(value.year ?? ""));
     })
     .superRefine((value, ctx) => {
-      if (!value) return;
+      if (!value) {
+        if (_field.required) ctx.addIssue({ code: "custom", message: _field.requiredMessage ?? "Enter the day and month." });
+        return;
+      }
       const [dayText, monthText, yearText] = value.split("|");
       const day = dayText ? Number(dayText) : null;
       const month = monthText ? Number(monthText) : null;

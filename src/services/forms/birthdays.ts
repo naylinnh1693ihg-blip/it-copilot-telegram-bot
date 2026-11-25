@@ -4,6 +4,8 @@ import { isLeapYear } from "../../forms/checks.js";
 import type { Contact, User } from "../../types/models.js";
 import { toIso } from "../../utils/time.js";
 
+export const BIRTHDAY_FIELDS = ["Name", "Birthday", "Years", "How many days more"] as const;
+
 export interface BirthdayEntry {
   contactId: string;
   number: number;
@@ -11,6 +13,8 @@ export interface BirthdayEntry {
   department: string;
   dateLabel: string;
   when: string;
+  /** Whole days until the next birthday. Today is 0. */
+  days: number;
   age: number | null;
   sortAt: string;
   month: number;
@@ -55,8 +59,11 @@ export function birthdayPlan(contact: Contact, now: DateTime): { fireAt: DateTim
   };
 }
 
-function whenLabel(now: DateTime, occurs: DateTime): string {
-  const days = Math.round(occurs.startOf("day").diff(now.startOf("day"), "days").days);
+function daysUntil(now: DateTime, occurs: DateTime): number {
+  return Math.max(0, Math.round(occurs.startOf("day").diff(now.startOf("day"), "days").days));
+}
+
+function whenLabel(days: number): string {
   if (days <= 0) return "Today";
   if (days === 1) return "Tomorrow";
   return `In ${days} days`;
@@ -69,13 +76,15 @@ export function birthdayEntries(contacts: Contact[], now: DateTime, scope: "upco
     if (contact.deletedAt || !contact.birthDay || !contact.birthMonth) continue;
     if (scope === "month" && contact.birthMonth !== zoneNow.month) continue;
     const occurs = nextCelebration(zoneNow, contact.birthMonth, contact.birthDay);
+    const days = daysUntil(zoneNow, occurs);
     entries.push({
       contactId: contact.id,
       number: contact.contactNumber,
       name: contact.fullName,
       department: contact.department,
       dateLabel: occurs.toFormat("d MMMM"),
-      when: whenLabel(zoneNow, occurs),
+      when: whenLabel(days),
+      days,
       age: contact.birthYear == null ? null : occurs.year - contact.birthYear,
       sortAt: occurs.toISO() ?? "",
       month: contact.birthMonth,
@@ -85,15 +94,15 @@ export function birthdayEntries(contacts: Contact[], now: DateTime, scope: "upco
   return entries;
 }
 
+export function birthdayFields(entry: BirthdayEntry): string[] {
+  return [entry.name, entry.dateLabel, entry.age == null ? "" : String(entry.age), String(entry.days)];
+}
+
 export function formatBirthdayReply(entries: BirthdayEntry[], scope: "upcoming" | "month"): string {
   if (entries.length === 0) return scope === "month" ? "No birthdays this month." : "No birthdays are saved yet.";
   const heading = scope === "month" ? "Birthdays this month" : "Upcoming birthdays";
-  const lines = entries.map((entry) => {
-    const place = entry.department ? `, ${entry.department}` : "";
-    const age = entry.age == null ? "" : `, turns ${entry.age}`;
-    return `${entry.name}${place} — ${entry.when}, ${entry.dateLabel}${age}`;
-  });
-  return [heading, ...lines].join("\n");
+  const blocks = entries.map((entry) => BIRTHDAY_FIELDS.map((label, index) => `${label}: ${birthdayFields(entry)[index] || "—"}`).join("\n"));
+  return [heading, ...blocks].join("\n\n");
 }
 
 export async function syncBirthdayReminder(deps: Deps, contact: Contact): Promise<void> {

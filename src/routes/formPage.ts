@@ -6,7 +6,7 @@ const PAGES: Record<string, string> = {
   "ip-addresses": "ip",
   locations: "location",
   contacts: "contact",
-  birthdays: "birthdays",
+  birthdays: "birthday",
   books: "book",
   links: "link",
 };
@@ -16,7 +16,7 @@ const NAV: Array<{ href: string; formId: string; label: string }> = [
   { href: "/admin/ip-addresses", formId: "ip", label: "IP addresses" },
   { href: "/admin/locations", formId: "location", label: "Locations" },
   { href: "/admin/contacts", formId: "contact", label: "User information" },
-  { href: "/admin/birthdays", formId: "birthdays", label: "Birthdays" },
+  { href: "/admin/birthdays", formId: "birthday", label: "Birthday" },
   { href: "/admin/books", formId: "book", label: "Books" },
   { href: "/admin/links", formId: "link", label: "Links" },
 ];
@@ -28,7 +28,7 @@ const HOME: Array<{ href: string; title: string; description: string; icon: stri
   { href: "/miniapp/book", title: "Book", description: "Books on the shelf or on loan", icon: "▤" },
   { href: "/miniapp/location", title: "Location", description: "Sites, floors, and rooms", icon: "⌖" },
   { href: "/miniapp/ip", title: "IP address", description: "Addresses, VLANs, and devices", icon: "#" },
-  { href: "/miniapp/birthdays", title: "Birthdays", description: "Who is next, in your timezone", icon: "✸" },
+  { href: "/miniapp/birthday", title: "Birthday", description: "Name, date, and how many days are left", icon: "✸" },
 ];
 
 export function formIdForAdminPage(page: string): string | null {
@@ -85,7 +85,7 @@ export function renderFormDocument(options: { formId: string; surface: "admin" |
   <body class="surface-${surface}">
     ${nav}
     <main id="app"></main>
-    <script src="/forms/form.js" data-form="${formId}" data-api="${apiBase}" data-surface="${surface}"${formId === "birthdays" ? ' data-view="birthdays"' : ""} defer></script>
+    <script src="/forms/form.js" data-form="${formId}" data-api="${apiBase}" data-surface="${surface}" defer></script>
   </body>
 </html>`;
 }
@@ -113,22 +113,9 @@ export function renderHomeDocument(): string {
 </html>`;
 }
 
-function sendShell(res: Response, options: { formId: string; surface: "admin" | "miniapp"; apiBase: string }, title: string): void {
-  if (options.surface === "miniapp") {
-    res.setHeader("Content-Security-Policy", MINIAPP_CSP);
-    res.setHeader("Referrer-Policy", "no-referrer");
-    res.setHeader("X-Content-Type-Options", "nosniff");
-  }
-  res.setHeader("Cache-Control", "no-store");
-  res.type("html").send(renderFormDocument({ ...options, title }));
-}
-
 export function sendFormDocument(res: Response, options: { formId: string; surface: "admin" | "miniapp"; apiBase: string }): void {
-  if (options.formId === "birthdays") {
-    sendShell(res, options, "Birthdays");
-    return;
-  }
-  const form = findForm(options.formId);
+  const formId = options.formId === "birthdays" ? "birthday" : options.formId;
+  const form = findForm(formId);
   if (!form) {
     res.status(404).type("text/plain").send("That form does not exist.");
     return;
@@ -139,5 +126,5 @@ export function sendFormDocument(res: Response, options: { formId: string; surfa
     res.setHeader("X-Content-Type-Options", "nosniff");
   }
   res.setHeader("Cache-Control", "no-store");
-  res.type("html").send(renderFormDocument({ ...options, title: form.title }));
+  res.type("html").send(renderFormDocument({ ...options, formId, title: form.title }));
 }

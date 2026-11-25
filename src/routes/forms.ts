@@ -4,7 +4,7 @@ import { findForm, parseForm, publicForm } from "../forms/index.js";
 import { confirmationText, listFormRecords, logFormFailure, saveFormRecord } from "../services/forms/records.js";
 import { validateInitData } from "../services/telegram/initData.js";
 import type { User } from "../types/models.js";
-import { listBirthdayEntries } from "../services/forms/birthdays.js";
+import { BIRTHDAY_FIELDS } from "../services/forms/birthdays.js";
 import { FormFieldError } from "../utils/errors.js";
 import { createRateLimiter } from "../utils/security.js";
 import { redactString } from "../utils/text.js";
@@ -14,7 +14,8 @@ type SendTelegram = (chatId: number, text: string) => Promise<{ messageId: numbe
 
 function formIdFrom(req: Request): string {
   const value = req.params.formId;
-  return typeof value === "string" ? value : "";
+  const id = typeof value === "string" ? value : "";
+  return id === "birthdays" ? "birthday" : id;
 }
 
 export async function ownerFromTelegram(deps: Deps, telegramUserId: number): Promise<User | null> {
@@ -56,21 +57,8 @@ export function registerFormHandlers(
     "/records/:formId",
     options.wrap(async (req, res) => {
       const user = options.currentUser(res);
-      const formId = formIdFrom(req);
-      if (formId === "birthdays") {
-        const scope = req.query.scope === "month" ? "month" : "upcoming";
-        const entries = await listBirthdayEntries(deps, user, scope);
-        res.json({
-          records: entries.map((entry) => ({
-            number: entry.number,
-            title: entry.name,
-            detail: entry.department,
-            createdAt: entry.sortAt,
-            columns: [entry.name, entry.department, entry.dateLabel, entry.when, entry.age == null ? "" : String(entry.age)],
-          })),
-        });
-        return;
-      }
+      const requested = formIdFrom(req);
+      const formId = requested === "birthdays" ? "birthday" : requested;
       const form = findForm(formId);
       if (!form) {
         res.status(404).json({ error: "That form does not exist." });
@@ -79,7 +67,7 @@ export function registerFormHandlers(
       const query = typeof req.query.q === "string" ? req.query.q : "";
       const subnet = typeof req.query.subnet === "string" ? req.query.subnet : "";
       const records = await listFormRecords(deps, user.id, form.id, query, subnet);
-      res.json({ records });
+      res.json(form.id === "birthday" ? { headers: BIRTHDAY_FIELDS, records } : { records });
     }),
   );
 

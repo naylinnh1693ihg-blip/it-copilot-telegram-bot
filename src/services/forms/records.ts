@@ -6,7 +6,7 @@ import type { Book, Contact, Equipment, IpAddress, Location, User } from "../../
 import { BOOK_CATEGORIES, BOOK_FORMATS, BOOK_STATUSES, EQUIPMENT_KINDS, EQUIPMENT_STATUSES, IP_KINDS, LINK_CATEGORIES, LOCATION_KINDS, type BookCategory, type BookFormat, type BookStatus, type EquipmentKind, type EquipmentStatus, type IpKind, type LinkCategory, type LocationKind } from "../../types/models.js";
 import { redactString } from "../../utils/text.js";
 import { toIso } from "../../utils/time.js";
-import { syncBirthdayReminder } from "./birthdays.js";
+import { birthdayFields, birthdayEntries, syncBirthdayReminder } from "./birthdays.js";
 
 export interface SavedFormRecord {
   number: number;
@@ -45,6 +45,7 @@ export async function saveFormRecord(deps: Deps, user: User, formId: string, dat
   if (formId === "location") return saveLocation(deps.db, user.id, data, at);
   if (formId === "book") return saveBook(deps.db, user.id, data, at);
   if (formId === "ip") return saveIp(deps.db, user.id, data, at);
+  if (formId === "birthday") return saveBirthday(deps, user.id, data, at);
   throw new Error(`Unknown form ${formId}.`);
 }
 
@@ -75,9 +76,6 @@ async function saveEquipment(db: Database, userId: string, data: FormData, at: s
 
 async function saveContact(deps: Deps, userId: string, data: FormData, at: string): Promise<SavedFormRecord> {
   const fullName = textValue(data, "full_name");
-  const birthday = birthdayValue(data, "birthday");
-  const reminderText = textValue(data, "birthday_reminder");
-  const birthdayReminder = reminderText === "on_the_day" || reminderText === "none" || reminderText === "day_before" ? reminderText : "day_before";
   const saved = await deps.db.insertContact({
     userId,
     fullName,
@@ -89,6 +87,30 @@ async function saveContact(deps: Deps, userId: string, data: FormData, at: strin
     telegramUsername: textValue(data, "telegram_username").replace(/^@/, ""),
     notes: textValue(data, "notes"),
     locationId: idValue(data, "location_id"),
+    birthDay: null,
+    birthMonth: null,
+    birthYear: null,
+    birthdayReminder: "none",
+    createdAt: at,
+  });
+  return { number: saved.contactNumber, summary: fullName };
+}
+
+async function saveBirthday(deps: Deps, userId: string, data: FormData, at: string): Promise<SavedFormRecord> {
+  const fullName = textValue(data, "full_name");
+  const birthday = birthdayValue(data, "birthday");
+  const reminderText = textValue(data, "birthday_reminder");
+  const birthdayReminder = reminderText === "on_the_day" || reminderText === "none" || reminderText === "day_before" ? reminderText : "day_before";
+  const saved = await deps.db.insertContact({
+    userId,
+    fullName,
+    email: "",
+    phone: "",
+    department: "",
+    jobTitle: "",
+    location: "",
+    telegramUsername: "",
+    notes: "",
     birthDay: birthday.day,
     birthMonth: birthday.month,
     birthYear: birthday.year,
@@ -192,6 +214,7 @@ export async function listFormRecords(deps: Deps, userId: string, formId: string
   if (formId === "contact") {
     const rows = await deps.db.listContacts(userId);
     return rows
+      .filter((item) => !birthdayOnly(item))
       .filter((item) => matches(needle, [item.fullName, item.email, item.phone, item.department, item.jobTitle, item.location, item.telegramUsername, item.notes]))
       .slice(0, 50)
       .map((item) => ({
@@ -218,6 +241,7 @@ export async function listFormRecords(deps: Deps, userId: string, formId: string
   }
   if (formId === "location") return locationRows(await deps.db.listLocations(userId), await deps.db.listEquipment(userId), await deps.db.listContacts(userId), needle);
   if (formId === "book") return bookRows(await deps.db.listBooks(userId), await deps.db.listContacts(userId), needle);
+  if (formId === "birthday") return birthdayRows(deps, userId, needle);
   if (formId === "ip") return ipRows(await deps.db.listIpAddresses(userId), await deps.db.listEquipment(userId), await deps.db.listLocations(userId), needle, subnet);
   return [];
 }
@@ -295,12 +319,31 @@ function ipRows(addresses: IpAddress[], equipment: Equipment[], locations: Locat
     }));
 }
 
+function birthdayOnly(item: Contact): boolean {
+  return Boolean(item.birthDay && item.birthMonth && !item.email && !item.phone && !item.department && !item.jobTitle && !item.telegramUsername && !item.notes && !item.location && !item.locationId);
+}
+
+async function birthdayRows(deps: Deps, userId: string, query: string): Promise<FormRecordRow[]> {
+  const user = await deps.db.findUserById(userId);
+  const entries = birthdayEntries(await deps.db.listContacts(userId), deps.clock.now().setZone(user?.timezone || "Asia/Dubai"), "upcoming");
+  return entries
+    .filter((entry) => matches(query, [entry.name, entry.dateLabel, entry.age == null ? "" : String(entry.age)]))
+    .map((entry) => ({
+      id: entry.contactId,
+      number: entry.number,
+      title: entry.name,
+      detail: entry.dateLabel,
+      createdAt: entry.sortAt,
+      columns: birthdayFields(entry),
+    }));
+}
+
 function newest(left: { createdAt: string; equipmentNumber: number }, right: { createdAt: string; equipmentNumber: number }): number {
   return right.createdAt.localeCompare(left.createdAt) || right.equipmentNumber - left.equipmentNumber;
 }
 
 export function confirmationText(formId: string, saved: SavedFormRecord): string {
-  const noun = formId === "equipment" ? "equipment" : formId === "contact" ? "user" : formId === "location" ? "location" : formId === "book" ? "book" : formId === "ip" ? "IP address" : "link";
+  const noun = formId === "equipment" ? "equipment" : formId === "contact" ? "user" : formId === "location" ? "location" : formId === "book" ? "book" : formId === "ip" ? "IP address" : formId === "birthday" ? "birthday" : "link";
   return `Saved ${noun} #${saved.number}: ${saved.summary}.`;
 }
 

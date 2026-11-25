@@ -5,6 +5,7 @@ import { bookSchema } from "../src/forms/book.js";
 import { calendarBirthday, syncBirthdayReminder } from "../src/services/forms/birthdays.js";
 import { ipSchema } from "../src/forms/ipAddress.js";
 import { locationSchema } from "../src/forms/location.js";
+import { birthdaySchema } from "../src/forms/birthday.js";
 import { contactSchema } from "../src/forms/contact.js";
 import { saveFormRecord } from "../src/services/forms/records.js";
 import { handleText } from "../src/services/assistant/handleText.js";
@@ -54,9 +55,10 @@ describe("new form validators", () => {
     expect(issues(ipSchema.safeParse({ ip: "192.168.1.10", mac_address: "not-a-mac" })).mac_address).toMatch(/MAC/);
     expect(issues(ipSchema.safeParse({ ip: "192.168.1.10", vlan: "4095" })).vlan).toMatch(/4094/);
     expect(issues(locationSchema.safeParse({ ...location, country: "ZZ" })).country).toMatch(/country/);
-    expect(issues(contactSchema.safeParse({ full_name: "Aung Min", birthday: { day: "31", month: "4", year: "" } })).birthday).toMatch(/does not exist/);
-    expect(issues(contactSchema.safeParse({ full_name: "Aung Min", birthday: { day: "29", month: "2", year: "2023" } })).birthday).toMatch(/leap year/);
-    expect(contactSchema.safeParse({ full_name: "Aung Min", birthday: { day: "29", month: "2", year: "" } }).success).toBe(true);
+    expect(contactSchema.safeParse({ full_name: "Aung Min" }).success).toBe(true);
+    expect(issues(birthdaySchema.safeParse({ full_name: "Aung Min", birthday: { day: "31", month: "4", year: "" } })).birthday).toMatch(/does not exist/);
+    expect(issues(birthdaySchema.safeParse({ full_name: "Aung Min", birthday: { day: "29", month: "2", year: "2023" } })).birthday).toMatch(/leap year/);
+    expect(birthdaySchema.safeParse({ full_name: "Aung Min", birthday: { day: "29", month: "2", year: "" } }).success).toBe(true);
   });
 });
 
@@ -210,19 +212,19 @@ describe("birthdays", () => {
     }
     const upcoming = await listBirthdayEntries(deps, nay, "upcoming");
     expect(upcoming.map((entry) => entry.name)).toEqual(["November", "January", "Leap", "October"]);
-    expect(upcoming[0]?.when).toBe("In 3 days");
+    expect(upcoming[0]?.days).toBe(3);
     expect(upcoming[0]?.age).toBe(36);
     expect(upcoming[1]?.age).toBeNull();
     expect(calendarBirthday(2027, 2, 29, ZONE).day).toBe(28);
     expect(calendarBirthday(2028, 2, 29, ZONE).day).toBe(29);
 
-    const parsed = contactSchema.safeParse({
+    const parsed = birthdaySchema.safeParse({
       full_name: "Aung Min",
       birthday: { day: "18", month: "11", year: "" },
       birthday_reminder: "day_before",
     });
-    if (!parsed.success) throw new Error("contact did not parse");
-    const aung = await saveFormRecord(deps, nay, "contact", parsed.data);
+    if (!parsed.success) throw new Error("birthday did not parse");
+    const aung = await saveFormRecord(deps, nay, "birthday", parsed.data);
     expect(aung.summary).toBe("Aung Min");
     const created = (await db.listReminders(nay.id)).find((reminder) => reminder.status === "active" && reminder.dedupeKey.startsWith("birthday:"));
     expect(created?.message).toBe("Aung Min's birthday is tomorrow (18 November).");
@@ -252,7 +254,13 @@ describe("birthdays", () => {
     expect((await db.listReminders(nay.id)).find((reminder) => reminder.dedupeKey === `birthday:${stored.id}`)?.status).toBe("cancelled");
 
     const month = await handleText(deps, nay, "Whose birthday is this month?");
-    expect(month.text).toContain("October");
-    expect(month.text).not.toContain("November");
+    expect(month.text).toContain("Name: October");
+    expect(month.text).toContain("How many days more:");
+    expect(month.text).not.toContain("Name: November");
+    const list = await handleText(deps, nay, "birthdays");
+    expect(list.text).toContain("Name: November");
+    expect(list.text).toContain("Birthday: 2 November");
+    expect(list.text).toContain("Years: 36");
+    expect(list.text).toContain("How many days more: 3");
   });
 });

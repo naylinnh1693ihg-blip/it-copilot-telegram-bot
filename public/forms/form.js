@@ -22,11 +22,6 @@
     if (webApp && webApp.BackButton) webApp.BackButton.hide();
     return;
   }
-  if (view === "birthdays") {
-    renderBirthdays();
-    return;
-  }
-
   function telegram() {
     return window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
   }
@@ -68,6 +63,12 @@
   }
 
   function fieldMessage(field, value) {
+    if (field.type === "day_month") {
+      var day = valueOf("field-" + field.name + "-day").trim();
+      var month = valueOf("field-" + field.name + "-month").trim();
+      if (!day || !month) return field.required ? (field.requiredMessage || "Enter the day and month.") : "";
+      return "";
+    }
     var text = String(value || "").trim();
     if (!text) {
       if (!field.required) return "";
@@ -150,7 +151,8 @@
       if (message && !first) first = field.name;
     });
     if (first) {
-      var target = document.getElementById("field-" + first);
+      var missed = definition.fields.filter(function (field) { return field.name === first; })[0];
+      var target = document.getElementById(missed && missed.type === "day_month" ? "field-" + first + "-day" : "field-" + first);
       if (target) target.focus();
     }
     return !first;
@@ -186,14 +188,14 @@
 
   function loadRecords(query) {
     var list = document.getElementById("records");
-    if (!list || surface !== "admin") return;
+    if (!list || (surface !== "admin" && formId !== "birthday")) return;
     var path = apiBase + "/records/" + encodeURIComponent(formId);
     var params = [];
     if (query) params.push("q=" + encodeURIComponent(query));
     var subnet = document.getElementById("subnet");
     if (subnet && subnet.value) params.push("subnet=" + encodeURIComponent(subnet.value));
     if (params.length) path += "?" + params.join("&");
-    fetch(path, { headers: { Accept: "application/json" } })
+    fetch(path, { headers: authHeaderNow() })
       .then(function (response) {
         if (response.status === 401) {
           window.location.href = "/admin/login";
@@ -206,6 +208,10 @@
         if (!body) return;
         var records = body.records || [];
         list.textContent = "";
+        if (formId === "birthday") {
+          paintBirthdayCards(list, body);
+          return;
+        }
         if (!records.length) {
           var empty = document.createElement("p");
           empty.className = "empty";
@@ -246,9 +252,10 @@
 
   function finishSave(body) {
     var another = formId === "location";
+    var stayOpen = another || formId === "birthday";
     var webApp = telegram();
     if (surface === "miniapp" && webApp && webApp.HapticFeedback) webApp.HapticFeedback.notificationOccurred("success");
-    if (surface === "miniapp" && !another) {
+    if (surface === "miniapp" && !stayOpen) {
       if (webApp) webApp.close();
       return;
     }
@@ -273,7 +280,7 @@
     });
     refreshRefs();
     var panel = document.getElementById("panel");
-    if (panel) panel.hidden = !another;
+    if (panel) panel.hidden = !stayOpen;
     if (surface === "admin") loadRecords((document.getElementById("search") || {}).value || "");
     var name = document.getElementById("field-name");
     if (another && name) name.focus();
@@ -447,37 +454,31 @@
       .catch(function () {});
   }
 
-  function renderBirthdays() {
-    app.textContent = "";
-    var heading = document.createElement("h1");
-    heading.textContent = "Birthdays";
-    var list = document.createElement("section");
-    list.className = "records";
-    app.appendChild(heading);
-    app.appendChild(list);
-    fetch(apiBase + "/records/birthdays", { headers: authHeaderNow() })
-      .then(function (response) { return response.ok ? response.json() : { records: [] }; })
-      .then(function (body) {
-        var records = (body && body.records) || [];
-        if (!records.length) {
-          list.textContent = "No birthdays are saved yet.";
-          return;
-        }
-        records.forEach(function (record) {
-          var row = document.createElement("div");
-          row.className = "record";
-          (record.columns || []).forEach(function (column) {
-            if (!column) return;
-            var cell = document.createElement("span");
-            cell.textContent = column;
-            row.appendChild(cell);
-          });
-          list.appendChild(row);
-        });
-      })
-      .catch(function () {
-        list.textContent = "The birthday list could not be loaded.";
+  function paintBirthdayCards(list, body) {
+    var records = (body && body.records) || [];
+    list.textContent = "";
+    if (!records.length) {
+      list.textContent = "No birthdays are saved yet.";
+      return;
+    }
+    var headers = body.headers || ["Name", "Birthday", "Years", "How many days more"];
+    records.forEach(function (record) {
+      var card = document.createElement("article");
+      card.className = "birthday-card";
+      (record.columns || []).forEach(function (column, index) {
+        var field = document.createElement("label");
+        field.className = "birthday-field";
+        var name = document.createElement("span");
+        name.textContent = headers[index] || "";
+        var value = document.createElement("input");
+        value.readOnly = true;
+        value.value = column || "—";
+        field.appendChild(name);
+        field.appendChild(value);
+        card.appendChild(field);
       });
+      list.appendChild(card);
+    });
   }
 
   function render(form) {
@@ -578,7 +579,13 @@
     if (surface === "miniapp" && webApp && webApp.MainButton) saveButton.hidden = true;
     panel.appendChild(saveButton);
     app.appendChild(panel);
-    if (surface === "admin") loadRecords("");
+    if (form.id === "birthday" && surface !== "admin") {
+      var saved = document.createElement("section");
+      saved.className = "records";
+      saved.id = "records";
+      app.appendChild(saved);
+    }
+    if (surface === "admin" || form.id === "birthday") loadRecords("");
   }
 
   function bootTelegram(form) {
