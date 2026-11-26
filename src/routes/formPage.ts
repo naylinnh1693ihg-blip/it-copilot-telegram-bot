@@ -21,19 +21,32 @@ const NAV: Array<{ href: string; formId: string; label: string }> = [
   { href: "/admin/links", formId: "link", label: "Links" },
 ];
 
-const HOME: Array<{ href: string; title: string; description: string; icon: string }> = [
-  { href: "/miniapp/equipment", title: "Equipment", description: "Devices you look after", icon: "▣" },
-  { href: "/miniapp/contact", title: "User information", description: "People you support", icon: "☺" },
-  { href: "/miniapp/link", title: "Website link", description: "Guides and vendor pages", icon: "↗" },
-  { href: "/miniapp/book", title: "Book", description: "Books on the shelf or on loan", icon: "▤" },
-  { href: "/miniapp/location", title: "Location", description: "Sites, floors, and rooms", icon: "⌖" },
-  { href: "/miniapp/ip", title: "IP address", description: "Addresses, VLANs, and devices", icon: "#" },
-  { href: "/miniapp/birthday", title: "Birthday", description: "Name, date, and how many days are left", icon: "✸" },
-  { href: "/miniapp/reminder", title: "Reminders", description: "A time and what to send", icon: "◷" },
-  { href: "/miniapp/note", title: "Notes", description: "Save a note", icon: "✎" },
-  { href: "/miniapp/remember", title: "Remember", description: "A fact to keep about you", icon: "✦" },
-  { href: "/miniapp/memories", title: "Memories", description: "What I remember", icon: "☰" },
-  { href: "/miniapp/forget", title: "Forget", description: "Forget a memory by number", icon: "⌫" },
+const HOME_GROUPS: Array<{ title: string; items: Array<{ href: string; title: string; description: string }> }> = [
+  {
+    title: "Today",
+    items: [
+      { href: "/miniapp/reminder", title: "Reminders", description: "A time and what to send" },
+      { href: "/miniapp/note", title: "Notes", description: "Save a note" },
+      { href: "/miniapp/remember", title: "Remember", description: "A fact to keep about you" },
+    ],
+  },
+  {
+    title: "People and places",
+    items: [
+      { href: "/miniapp/contact", title: "User information", description: "People you support" },
+      { href: "/miniapp/birthday", title: "Birthday", description: "Name, date, and how many days are left" },
+      { href: "/miniapp/location", title: "Location", description: "Sites, floors, and rooms" },
+    ],
+  },
+  {
+    title: "Gear",
+    items: [
+      { href: "/miniapp/equipment", title: "Equipment", description: "Devices you look after" },
+      { href: "/miniapp/ip", title: "IP address", description: "Addresses, VLANs, and devices" },
+      { href: "/miniapp/link", title: "Website link", description: "Guides and vendor pages" },
+      { href: "/miniapp/book", title: "Book", description: "Books on the shelf or on loan" },
+    ],
+  },
 ];
 
 export function formIdForAdminPage(page: string): string | null {
@@ -75,7 +88,7 @@ export function renderFormDocument(options: { formId: string; surface: "admin" |
         ${NAV.map((item) => `<a href="${item.href}"${options.formId === item.formId ? ' aria-current="page"' : ""}>${item.label}</a>`).join("\n        ")}
       </nav>
     </header>`
-      : `<header class="top"><p class="brand">${title}</p></header>`;
+      : `<header class="top"><a class="back" href="/miniapp">Back</a><p class="brand">${title}</p></header>`;
   return `<!doctype html>
 <html lang="en">
   <head>
@@ -96,9 +109,14 @@ export function renderFormDocument(options: { formId: string; surface: "admin" |
 }
 
 export function renderHomeDocument(): string {
-  const items = HOME.map(
-    (item) => `<a class="home-link" href="${item.href}"><span class="home-icon" aria-hidden="true">${item.icon}</span><span><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.description)}</span></span></a>`,
-  ).join("");
+  const groups = HOME_GROUPS.map((group) => {
+    const items = group.items
+      .map(
+        (item) => `<a class="home-link" href="${item.href}"><span><strong>${escapeHtml(item.title)}</strong><span>${escapeHtml(item.description)}</span></span></a>`,
+      )
+      .join("");
+    return `<section class="home-group"><h2>${escapeHtml(group.title)}</h2><nav class="home-list" aria-label="${escapeHtml(group.title)}">${items}</nav></section>`;
+  }).join("");
   return `<!doctype html>
 <html lang="en">
   <head>
@@ -106,13 +124,23 @@ export function renderHomeDocument(): string {
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="referrer" content="no-referrer" />
     <meta name="robots" content="noindex, nofollow" />
-    <title>Forms</title>
+    <title>Today</title>
     <link rel="stylesheet" href="/forms/forms.css" />
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
   </head>
-  <body class="surface-miniapp">
-    <header class="top"><p class="brand">Forms</p></header>
-    <main><h1>What do you want to add?</h1><nav class="home-list" aria-label="Forms">${items}</nav></main>
+  <body class="surface-miniapp home">
+    <header class="top"><p class="brand">Today</p></header>
+    <main>
+      <h1>Today</h1>
+      <label class="home-search">Search
+        <input id="home-search" type="search" enterkeyhint="search" placeholder="Equipment, a person, a note, or a memory" autocomplete="off" />
+      </label>
+      <div id="home-results" class="today-list" hidden></div>
+      <section class="today-block" aria-labelledby="due-reminders"><h2 id="due-reminders">Reminders due</h2><div id="today-reminders" class="today-list"><p class="empty">Loading…</p></div></section>
+      <section class="today-block" aria-labelledby="coming-birthdays"><h2 id="coming-birthdays">Birthdays coming up</h2><div id="today-birthdays" class="today-list"><p class="empty">Loading…</p></div></section>
+      <section class="today-block" aria-labelledby="recent-notes"><h2 id="recent-notes">Recent notes</h2><div id="today-notes" class="today-list"><p class="empty">Loading…</p></div></section>
+      ${groups}
+    </main>
     <script src="/forms/form.js" data-form="" data-api="/api" data-surface="miniapp" data-view="home" defer></script>
   </body>
 </html>`;
@@ -144,5 +172,6 @@ export function sendFormDocument(res: Response, options: { formId: string; surfa
     res.setHeader("X-Content-Type-Options", "nosniff");
   }
   res.setHeader("Cache-Control", "no-store");
-  res.type("html").send(renderFormDocument({ ...options, formId, title: form.title }));
+  const listTitle = options.surface === "miniapp" ? { reminder: "Reminders", note: "Notes", birthday: "Birthdays" }[formId] : undefined;
+  res.type("html").send(renderFormDocument({ ...options, formId, title: listTitle || form.title }));
 }

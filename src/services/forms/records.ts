@@ -1,3 +1,4 @@
+import { DateTime } from "luxon";
 import type { Deps } from "../../app/deps.js";
 import type { Database } from "../../database/types.js";
 import { cidrContains, ipv4ToInt } from "../../forms/checks.js";
@@ -6,6 +7,7 @@ import { matchCategory } from "../knowledge/categories.js";
 import { MemoryService } from "../memory/service.js";
 import { indexSavedText } from "../rag/ingest.js";
 import { reminderDelivery } from "../reminders/delivery.js";
+import { applyReminderButton } from "../reminders/buttons.js";
 import { parseSchedule, reminderDedupeKey } from "../reminders/schedule.js";
 import type { Book, Contact, Equipment, IpAddress, Location, User } from "../../types/models.js";
 import { BOOK_CATEGORIES, BOOK_FORMATS, BOOK_STATUSES, EQUIPMENT_KINDS, EQUIPMENT_STATUSES, IP_KINDS, LINK_CATEGORIES, LOCATION_KINDS, type BookCategory, type BookFormat, type BookStatus, type EquipmentKind, type EquipmentStatus, type IpKind, type LinkCategory, type LocationKind } from "../../types/models.js";
@@ -29,6 +31,8 @@ export interface FormRecordRow {
   columns?: string[];
   depth?: number;
   legacy?: string;
+  /** Home search: equipment, person, note, or memory. */
+  kind?: string;
 }
 
 function oneOf<T extends string>(values: readonly T[], value: string, label: string): T {
@@ -205,7 +209,26 @@ async function saveIp(db: Database, userId: string, data: FormData, at: string):
   return { number: saved.ipNumber, summary: saved.ip };
 }
 
-export async function listFormRecords(deps: Deps, userId: string, formId: string, query: string, subnet = ""): Promise<FormRecordRow[]> {
+const HOME_SEARCH = [
+  ["equipment", "equipment"],
+  ["contact", "person"],
+  ["note", "note"],
+  ["memories", "memory"],
+] as const;
+
+export async function searchHome(deps: Deps, userId: string, query: string): Promise<FormRecordRow[]> {
+  const needle = query.trim();
+  if (!needle) return [];
+  const groups = await Promise.all(
+    HOME_SEARCH.map(async ([formId, kind]) => {
+      const rows = await listFormRecords(deps, userId, formId, needle);
+      return rows.slice(0, 5).map((row) => ({ ...row, kind }));
+    }),
+  );
+  return groups.flat();
+}
+
+export async function listFormRecords(deps: Deps, userId: string, formId: string, query: string, subnet = "", due = ""): Promise<FormRecordRow[]> {
   const needle = query.replace(/[%_]/g, "").slice(0, 200);
   if (formId === "equipment") {
     const rows = (await deps.db.listEquipment(userId)).sort(newest);
@@ -252,7 +275,7 @@ export async function listFormRecords(deps: Deps, userId: string, formId: string
   if (formId === "location") return locationRows(await deps.db.listLocations(userId), await deps.db.listEquipment(userId), await deps.db.listContacts(userId), needle);
   if (formId === "book") return bookRows(await deps.db.listBooks(userId), await deps.db.listContacts(userId), needle);
   if (formId === "birthday") return birthdayRows(deps, userId, needle);
-  if (formId === "reminder") return reminderRows(deps, userId, needle);
+  if (formId === "reminder") return reminderRows(deps, userId, needle, due);
   if (formId === "note") return noteRows(deps, userId, needle);
   if (formId === "remember" || formId === "forget" || formId === "memories") return memoryRows(deps, userId, needle);
   if (formId === "ip") return ipRows(await deps.db.listIpAddresses(userId), await deps.db.listEquipment(userId), await deps.db.listLocations(userId), needle, subnet);
@@ -400,11 +423,14 @@ async function saveForget(deps: Deps, userId: string, data: FormData): Promise<S
   return { number, summary: expired.content.slice(0, 80) };
 }
 
-async function reminderRows(deps: Deps, userId: string, query: string): Promise<FormRecordRow[]> {
+async function reminderRows(deps: Deps, userId: string, query: string, due: string): Promise<FormRecordRow[]> {
   const user = await deps.db.findUserById(userId);
   const zone = user?.timezone || "Asia/Dubai";
+  const endOfToday = deps.clock.now().setZone(zone).endOf("day");
   return (await deps.db.listReminders(userId))
     .filter((item) => item.status === "active" && matches(query, [item.title, item.message, item.kind]))
+    .filter((item) => due !== "today" || DateTime.fromISO(item.nextRunAt).setZone(zone) <= endOfToday)
+    .sort((left, right) => left.nextRunAt.localeCompare(right.nextRunAt))
     .slice(0, 50)
     .map((item) => ({
       id: item.id,
@@ -418,6 +444,7 @@ async function reminderRows(deps: Deps, userId: string, query: string): Promise<
 async function noteRows(deps: Deps, userId: string, query: string): Promise<FormRecordRow[]> {
   return (await deps.db.listNotes(userId))
     .filter((item) => matches(query, [item.title, item.content, item.category, item.tags.join(" ")]))
+    .sort((left, right) => right.createdAt.localeCompare(left.createdAt) || right.noteNumber - left.noteNumber)
     .slice(0, 50)
     .map((item) => ({
       id: item.id,
@@ -462,6 +489,38 @@ async function birthdayRows(deps: Deps, userId: string, query: string): Promise<
 
 function newest(left: { createdAt: string; equipmentNumber: number }, right: { createdAt: string; equipmentNumber: number }): number {
   return right.createdAt.localeCompare(left.createdAt) || right.equipmentNumber - left.equipmentNumber;
+}
+
+export async function actOnRecord(deps: Deps, user: User, formId: string, number: number, action: string, confirm: string): Promise<string> {
+  if (!Number.isInteger(number) || number < 1) throw new FormFieldError("number", "That record was not found.");
+  if (formId === "reminder" && action === "snooze") {
+    const reminder = await deps.db.findReminder(user.id, number);
+    if (!reminder || reminder.status !== "active") throw new FormFieldError("number", "That reminder is no longer available.");
+    const result = await applyReminderButton(deps, user, "snooze", reminder.id);
+    return result.text;
+  }
+  if (formId === "reminder" && action === "cancel") {
+    if (confirm !== "yes") throw new FormFieldError("confirm", "Choose Yes to cancel this reminder.");
+    const reminder = await deps.db.findReminder(user.id, number);
+    if (!reminder || reminder.status !== "active") throw new FormFieldError("number", "That reminder is no longer available.");
+    const saved = await deps.db.updateReminder({
+      ...reminder,
+      status: "cancelled",
+      lockedUntil: null,
+      lockToken: null,
+      updatedAt: toIso(deps.clock.now()),
+    });
+    return `Cancelled reminder ${saved.reminderNumber}: ${saved.title}.`;
+  }
+  if ((formId === "memories" || formId === "remember" || formId === "forget") && action === "forget") {
+    if (confirm !== "yes") throw new FormFieldError("confirm", "Choose Yes to forget this memory.");
+    const memory = await deps.db.findMemory(user.id, number);
+    if (!memory || memory.deletedAt) throw new FormFieldError("number", `I don't have memory ${number}.`);
+    const expired = await new MemoryService(deps).expireMemory(user.id, number);
+    if (!expired) throw new FormFieldError("number", `I don't have memory ${number}.`);
+    return `Forgot memory ${number}.`;
+  }
+  throw new FormFieldError("action", "That action is not available.");
 }
 
 export function confirmationText(formId: string, saved: SavedFormRecord): string {

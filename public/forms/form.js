@@ -11,17 +11,20 @@
   var IPV4 = /^(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
   var definition = null;
   var saving = false;
+  var selectedRow = null;
   var view = script.getAttribute("data-view") || "";
   var webApp = telegram();
   if (surface === "miniapp" && webApp) {
     webApp.ready();
     webApp.expand();
     applyTheme();
+    if (webApp.onEvent) webApp.onEvent("themeChanged", applyTheme);
   }
   if (view === "home") {
-    if (webApp && webApp.BackButton) webApp.BackButton.hide();
+    renderHome();
     return;
   }
+  showBack();
   if (view === "memories") {
     renderMemoryList();
     return;
@@ -35,17 +38,23 @@
     if (!webApp || !webApp.themeParams) return;
     var theme = webApp.themeParams;
     var root = document.documentElement;
-    if (theme.bg_color) root.style.setProperty("--bg", theme.bg_color);
+    var page = theme.secondary_bg_color || theme.bg_color;
+    var cell = theme.section_bg_color || theme.bg_color;
+    if (!cell && theme.text_color && !isLight(theme.text_color)) cell = "#1c1c1e";
+    if (page) root.style.setProperty("--bg", page);
+    if (cell) {
+      root.style.setProperty("--surface", cell);
+      root.style.setProperty("--field", cell);
+    }
     if (theme.text_color) root.style.setProperty("--text", theme.text_color);
     if (theme.hint_color) root.style.setProperty("--muted", theme.hint_color);
     if (theme.button_color) root.style.setProperty("--accent", theme.button_color);
     if (theme.button_text_color) root.style.setProperty("--on-accent", theme.button_text_color);
-    if (theme.secondary_bg_color) root.style.setProperty("--surface", theme.secondary_bg_color);
-    var field = theme.section_bg_color || theme.secondary_bg_color;
-    if (!field && theme.text_color && !isLight(theme.text_color)) field = "#1c1c1e";
-    if (field) root.style.setProperty("--field", field);
+    if (theme.destructive_text_color) root.style.setProperty("--danger", theme.destructive_text_color);
     if (theme.section_separator_color) root.style.setProperty("--line", theme.section_separator_color);
-    root.style.colorScheme = isLight(theme.bg_color || theme.secondary_bg_color || "#ffffff") ? "light" : "dark";
+    root.style.colorScheme = isLight(theme.text_color || "#000000") ? "dark" : "light";
+    if (webApp.setHeaderColor) webApp.setHeaderColor(theme.secondary_bg_color ? "secondary_bg_color" : "bg_color");
+    if (webApp.setBackgroundColor) webApp.setBackgroundColor(theme.secondary_bg_color ? "secondary_bg_color" : "bg_color");
   }
 
   function isLight(color) {
@@ -194,6 +203,40 @@
     return surface === "admin" || formId === "birthday" || formId === "reminder" || formId === "note" || formId === "remember" || formId === "forget" || formId === "memories";
   }
 
+  function listFirst() {
+    return surface === "miniapp" && (formId === "birthday" || formId === "reminder" || formId === "note");
+  }
+
+  function showMainButton(text) {
+    if (!webApp || !webApp.MainButton) return false;
+    webApp.MainButton.setText(text);
+    webApp.MainButton.show();
+    return true;
+  }
+
+  function openForm() {
+    var panel = document.getElementById("panel");
+    if (panel) panel.hidden = false;
+    var bar = document.getElementById("add-bar");
+    if (bar) bar.hidden = true;
+    var first = definition && definition.fields[0];
+    var node = first ? document.getElementById(first.type === "day_month" ? "field-" + first.name + "-day" : "field-" + first.name) : null;
+    if (node) node.focus();
+    if (definition) showMainButton(definition.submitLabel);
+  }
+
+  function closeForm() {
+    var panel = document.getElementById("panel");
+    if (panel) panel.hidden = true;
+    var bar = document.getElementById("add-bar");
+    if (listFirst() && showMainButton("Add")) {
+      if (bar) bar.hidden = true;
+      return;
+    }
+    if (bar) bar.hidden = false;
+    if (webApp && webApp.MainButton) webApp.MainButton.hide();
+  }
+
   function loadRecords(query) {
     var list = document.getElementById("records");
     if (!list || !showsList()) return;
@@ -217,7 +260,8 @@
         var records = body.records || [];
         list.textContent = "";
         if (formId === "birthday") {
-          paintBirthdayCards(list, body);
+          if (surface === "miniapp") paintBirthdayRows(list, body);
+          else paintBirthdayCards(list, body);
           return;
         }
         if (!records.length) {
@@ -228,8 +272,12 @@
           return;
         }
         records.forEach(function (record) {
-          var row = document.createElement("div");
+          var row = document.createElement(rowKind(record) ? "button" : "div");
           row.className = "record";
+          row.type = rowKind(record) ? "button" : "";
+          if (rowKind(record)) {
+            row.addEventListener("click", function () { openRow(record); });
+          }
           if (record.depth) row.style.paddingLeft = (record.depth * 16) + "px";
           if (record.columns && record.columns.length) {
             record.columns.forEach(function (column) {
@@ -260,10 +308,10 @@
 
   function finishSave(body) {
     var another = formId === "location";
-    var stayOpen = another || formId === "birthday" || formId === "reminder" || formId === "note" || formId === "remember" || formId === "forget";
+    var stayOpen = another || ((formId === "birthday" || formId === "reminder" || formId === "note" || formId === "remember" || formId === "forget") && !listFirst());
     var webApp = telegram();
     if (surface === "miniapp" && webApp && webApp.HapticFeedback) webApp.HapticFeedback.notificationOccurred("success");
-    if (surface === "miniapp" && !stayOpen) {
+    if (surface === "miniapp" && !stayOpen && !listFirst()) {
       if (webApp) webApp.close();
       return;
     }
@@ -288,8 +336,18 @@
     });
     refreshRefs();
     var panel = document.getElementById("panel");
+    if (listFirst()) {
+      var listStatus = document.getElementById("list-status");
+      if (listStatus) {
+        listStatus.className = "ok";
+        listStatus.textContent = "Saved #" + body.number + ": " + body.summary + ".";
+      }
+      closeForm();
+      loadRecords("");
+      return;
+    }
     if (panel) panel.hidden = !stayOpen;
-    if (surface === "admin") loadRecords((document.getElementById("search") || {}).value || "");
+    if (showsList()) loadRecords((document.getElementById("search") || {}).value || "");
     var name = document.getElementById("field-name");
     if (another && name) name.focus();
   }
@@ -462,6 +520,129 @@
       .catch(function () {});
   }
 
+  function renderHome() {
+    if (webApp && webApp.BackButton) webApp.BackButton.hide();
+    var search = document.getElementById("home-search");
+    if (search) {
+      var wait = 0;
+      search.addEventListener("input", function () {
+        clearTimeout(wait);
+        var value = search.value;
+        wait = setTimeout(function () { runHomeSearch(value); }, 200);
+      });
+    }
+    fillToday("today-reminders", "/records/reminder?due=today", "/miniapp/reminder", function (record) {
+      return record.title || "";
+    }, function (record) {
+      return record.detail || "";
+    }, "Nothing is due today.");
+    fillToday("today-birthdays", "/records/birthday", "/miniapp/birthday", function (record) {
+      var columns = record.columns || [];
+      return columns[0] || record.title || "";
+    }, function (record) {
+      var columns = record.columns || [];
+      var days = columns[3];
+      var date = columns[1] || record.detail || "";
+      if (days === "0") return "Today";
+      if (days === "1") return "Tomorrow" + (date ? " · " + date : "");
+      return days ? days + " days" + (date ? " · " + date : "") : date;
+    }, "No birthdays are coming up.");
+    fillToday("today-notes", "/records/note", "/miniapp/note", function (record) {
+      return record.title || "";
+    }, function (record) {
+      return record.detail || "";
+    }, "No notes yet.");
+  }
+
+  function runHomeSearch(value) {
+    var box = document.getElementById("home-results");
+    if (!box) return;
+    var query = String(value || "").trim();
+    if (!query) {
+      box.hidden = true;
+      box.textContent = "";
+      return;
+    }
+    box.hidden = false;
+    fetch(apiBase + "/records/search?q=" + encodeURIComponent(query), { headers: authHeaderNow() })
+      .then(function (response) {
+        if (!response.ok) throw new Error("unavailable");
+        return response.json();
+      })
+      .then(function (body) {
+        var records = (body && body.records) || [];
+        var links = { equipment: "/miniapp/equipment", person: "/miniapp/contact", note: "/miniapp/note", memory: "/miniapp/memories" };
+        var labels = { equipment: "Equipment", person: "Person", note: "Note", memory: "Memory" };
+        box.textContent = "";
+        if (!records.length) {
+          var none = document.createElement("p");
+          none.className = "empty";
+          none.textContent = "Nothing matches that.";
+          box.appendChild(none);
+          return;
+        }
+        records.forEach(function (record) {
+          var link = document.createElement("a");
+          link.className = "today-item";
+          link.href = links[record.kind] || "/miniapp";
+          var strong = document.createElement("strong");
+          strong.textContent = record.title || "";
+          var detail = document.createElement("span");
+          detail.textContent = labels[record.kind] || "";
+          link.appendChild(strong);
+          if (detail.textContent) link.appendChild(detail);
+          box.appendChild(link);
+        });
+      })
+      .catch(function () {
+        box.textContent = "";
+        var note = document.createElement("p");
+        note.className = "empty";
+        note.textContent = "Open this from the bot to search.";
+        box.appendChild(note);
+      });
+  }
+
+  function fillToday(id, path, href, titleOf, detailOf, empty) {
+    var box = document.getElementById(id);
+    if (!box) return;
+    fetch(apiBase + path, { headers: authHeaderNow() })
+      .then(function (response) {
+        if (!response.ok) throw new Error("unavailable");
+        return response.json();
+      })
+      .then(function (body) {
+        var records = ((body && body.records) || []).slice(0, 3);
+        box.textContent = "";
+        if (!records.length) {
+          var none = document.createElement("p");
+          none.className = "empty";
+          none.textContent = empty;
+          box.appendChild(none);
+          return;
+        }
+        records.forEach(function (record) {
+          var link = document.createElement("a");
+          link.className = "today-item";
+          link.href = href;
+          var strong = document.createElement("strong");
+          strong.textContent = titleOf(record);
+          var detail = document.createElement("span");
+          detail.textContent = detailOf(record);
+          link.appendChild(strong);
+          if (detail.textContent) link.appendChild(detail);
+          box.appendChild(link);
+        });
+      })
+      .catch(function () {
+        box.textContent = "";
+        var note = document.createElement("p");
+        note.className = "empty";
+        note.textContent = "Open this from the bot to load today.";
+        box.appendChild(note);
+      });
+  }
+
   function renderMemoryList() {
     app.textContent = "";
     var heading = document.createElement("h1");
@@ -472,6 +653,137 @@
     app.appendChild(heading);
     app.appendChild(list);
     loadRecords("");
+  }
+
+  function rowKind(record) {
+    if (surface !== "miniapp" || !record) return "";
+    if (formId === "reminder") return "reminder";
+    if (formId === "remember" || formId === "forget" || formId === "memories") return "memory";
+    if (formId === "birthday") return "birthday";
+    return "";
+  }
+
+  function daysLeft(record) {
+    var days = ((record && record.columns) || [])[3];
+    if (days === "0") return "Today";
+    if (days === "1") return "1 day left";
+    return days ? days + " days left" : "Days left are not known.";
+  }
+
+  function openRow(record) {
+    var kind = rowKind(record);
+    if (!kind) return;
+    selectedRow = record;
+    var sheet = document.getElementById("row-sheet");
+    if (!sheet) {
+      sheet = document.createElement("section");
+      sheet.id = "row-sheet";
+      sheet.className = "row-sheet";
+      app.insertBefore(sheet, app.firstChild);
+    }
+    sheet.hidden = false;
+    sheet.textContent = "";
+    var title = document.createElement("h2");
+    var detail = document.createElement("p");
+    var actions = document.createElement("div");
+    actions.className = "row-actions";
+    if (kind === "birthday") {
+      var columns = record.columns || [];
+      title.textContent = daysLeft(record);
+      detail.textContent = (columns[0] || record.title || "Birthday") + (columns[1] ? " · " + columns[1] : "");
+      if (columns[2]) detail.textContent += " · " + columns[2] + " years";
+    } else if (kind === "reminder") {
+      title.textContent = record.title || "Reminder";
+      detail.textContent = record.detail || "";
+      actions.appendChild(actionButton("Snooze 1 hour", function () { runAction("snooze", record.number, ""); }));
+      actions.appendChild(actionButton("Cancel", function () { confirmAction(sheet, "Cancel this reminder?", "cancel", record.number); }));
+    } else {
+      title.textContent = "Memory " + record.number;
+      detail.textContent = record.title || "";
+      actions.appendChild(actionButton("Forget", function () { confirmAction(sheet, "Forget this memory?", "forget", record.number); }));
+    }
+    var close = document.createElement("button");
+    close.type = "button";
+    close.className = "secondary";
+    close.textContent = "Close";
+    close.addEventListener("click", function () { sheet.hidden = true; });
+    sheet.appendChild(title);
+    sheet.appendChild(detail);
+    sheet.appendChild(actions);
+    sheet.appendChild(close);
+  }
+
+  function actionButton(label, onClick) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary";
+    button.textContent = label;
+    button.addEventListener("click", onClick);
+    return button;
+  }
+
+  function confirmAction(sheet, question, action, number) {
+    var actions = sheet.querySelector(".row-actions");
+    if (!actions) return;
+    actions.textContent = "";
+    var ask = document.createElement("p");
+    ask.textContent = question;
+    actions.appendChild(ask);
+    actions.appendChild(actionButton("Yes", function () { runAction(action, number, "yes"); }));
+    actions.appendChild(actionButton("No", function () { if (selectedRow) openRow(selectedRow); }));
+  }
+
+  function runAction(action, number, confirm) {
+    var target = formId === "remember" || formId === "forget" ? "memories" : formId;
+    authHeaders().then(function (headers) {
+      return fetch(apiBase + "/records/" + encodeURIComponent(target) + "/" + encodeURIComponent(number), {
+        method: "POST",
+        headers: Object.assign({ "Content-Type": "application/json", Accept: "application/json" }, headers),
+        body: JSON.stringify({ action: action, confirm: confirm }),
+      }).then(function (response) {
+        return response.json().then(function (body) { return { status: response.status, body: body }; });
+      });
+    }).then(function (result) {
+      var sheet = document.getElementById("row-sheet");
+      if (result.status === 200) {
+        if (sheet) sheet.hidden = true;
+        var listStatus = document.getElementById("list-status");
+        if (listStatus) {
+          listStatus.className = "ok";
+          listStatus.textContent = (result.body && result.body.summary) || "Saved.";
+        }
+        loadRecords("");
+        return;
+      }
+      var message = (result.body && result.body.errors && (result.body.errors.confirm || result.body.errors.number || result.body.errors.action)) || (result.body && result.body.error) || "That could not be done.";
+      if (sheet) {
+        var detail = sheet.querySelector("p");
+        if (detail) detail.textContent = message;
+      }
+    }).catch(function () {});
+  }
+
+  function paintBirthdayRows(list, body) {
+    var records = (body && body.records) || [];
+    list.textContent = "";
+    if (!records.length) {
+      list.textContent = "No birthdays are saved yet.";
+      return;
+    }
+    records.forEach(function (record) {
+      var columns = record.columns || [];
+      var row = document.createElement("button");
+      row.type = "button";
+      row.className = "record";
+      var title = document.createElement("strong");
+      title.textContent = columns[0] || record.title || "Birthday";
+      var detail = document.createElement("span");
+      detail.textContent = columns[1] || "";
+      row.appendChild(title);
+      if (detail.textContent) row.appendChild(detail);
+      row.addEventListener("click", function () { openRow(record); });
+      list.appendChild(row);
+    });
   }
 
   function paintBirthdayCards(list, body) {
@@ -505,6 +817,21 @@
     definition = form;
     document.title = form.title;
     app.textContent = "";
+
+    var listScreen = listFirst();
+    if (listScreen) document.body.classList.add("list-first");
+    if (listScreen) {
+      var listHeading = document.createElement("h1");
+      listHeading.textContent = formId === "note" ? "Notes" : formId === "birthday" ? "Birthdays" : "Reminders";
+      var listStatus = document.createElement("p");
+      listStatus.id = "list-status";
+      var savedFirst = document.createElement("section");
+      savedFirst.className = "records";
+      savedFirst.id = "records";
+      app.appendChild(listHeading);
+      app.appendChild(listStatus);
+      app.appendChild(savedFirst);
+    }
 
     if (surface === "admin") {
       var toolbar = document.createElement("div");
@@ -545,18 +872,21 @@
     var panel = document.createElement("section");
     panel.className = "panel";
     panel.id = "panel";
-    if (surface === "admin") panel.hidden = true;
+    if (surface === "admin" || listScreen) panel.hidden = true;
     var head = document.createElement("div");
     head.className = "form-head";
     var heading = document.createElement("h1");
     heading.textContent = form.title;
     head.appendChild(heading);
-    if (surface === "admin") {
+    if (surface === "admin" || listScreen) {
       var cancel = document.createElement("button");
       cancel.type = "button";
       cancel.className = "secondary";
       cancel.textContent = "Cancel";
-      cancel.addEventListener("click", function () { panel.hidden = true; });
+      cancel.addEventListener("click", function () {
+        if (listScreen) closeForm();
+        else panel.hidden = true;
+      });
       head.appendChild(cancel);
     }
     panel.appendChild(head);
@@ -599,7 +929,17 @@
     if (surface === "miniapp" && webApp && webApp.MainButton) saveButton.hidden = true;
     panel.appendChild(saveButton);
     app.appendChild(panel);
-    if (surface !== "admin" && showsList()) {
+    if (listScreen && !(webApp && webApp.MainButton)) {
+      var bar = document.createElement("div");
+      bar.className = "add-bar";
+      bar.id = "add-bar";
+      var addBottom = document.createElement("button");
+      addBottom.type = "button";
+      addBottom.textContent = "Add";
+      addBottom.addEventListener("click", openForm);
+      bar.appendChild(addBottom);
+      app.appendChild(bar);
+    } else if (surface !== "admin" && showsList()) {
       var saved = document.createElement("section");
       saved.className = "records";
       saved.id = "records";
@@ -611,14 +951,33 @@
   function bootTelegram(form) {
     if (surface !== "miniapp" || !webApp) return;
     if (webApp.MainButton) {
-      webApp.MainButton.setText(form.submitLabel);
-      webApp.MainButton.show();
-      webApp.MainButton.onClick(save);
+      webApp.MainButton.onClick(function () {
+        var panel = document.getElementById("panel");
+        if (listFirst() && panel && panel.hidden) openForm();
+        else save();
+      });
+      showMainButton(listFirst() ? "Add" : form.submitLabel);
     }
-    if (webApp.BackButton) {
-      webApp.BackButton.show();
-      webApp.BackButton.onClick(function () { webApp.close(); });
+  }
+
+  function goBack() {
+    var sheet = document.getElementById("row-sheet");
+    if (sheet && !sheet.hidden) {
+      sheet.hidden = true;
+      return;
     }
+    var panel = document.getElementById("panel");
+    if (listFirst() && panel && !panel.hidden) {
+      closeForm();
+      return;
+    }
+    window.location.href = "/miniapp";
+  }
+
+  function showBack() {
+    if (surface !== "miniapp" || !webApp || !webApp.BackButton) return;
+    webApp.BackButton.show();
+    webApp.BackButton.onClick(goBack);
   }
 
   fetch(apiBase + "/forms/" + encodeURIComponent(formId), { headers: authHeaderNow() })

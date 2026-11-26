@@ -93,7 +93,7 @@ export function createHttpApp(
     }, options.webhook);
   }
 
-  app.use("/forms", express.static(path.resolve(process.cwd(), "public/forms"), { index: false, maxAge: "1h" }));
+  app.use("/forms", express.static(path.resolve(process.cwd(), "public/forms"), { index: false, maxAge: 0 }));
   app.use(
     "/api",
     createMiniAppApi(

@@ -1,7 +1,7 @@
 import express, { type Request, type RequestHandler, type Response } from "express";
 import type { Deps } from "../app/deps.js";
 import { findForm, parseForm, publicForm } from "../forms/index.js";
-import { confirmationText, listFormRecords, logFormFailure, saveFormRecord } from "../services/forms/records.js";
+import { actOnRecord, confirmationText, listFormRecords, logFormFailure, saveFormRecord, searchHome } from "../services/forms/records.js";
 import { validateInitData } from "../services/telegram/initData.js";
 import type { User } from "../types/models.js";
 import { BIRTHDAY_FIELDS } from "../services/forms/birthdays.js";
@@ -59,6 +59,11 @@ export function registerFormHandlers(
       const user = options.currentUser(res);
       const requested = formIdFrom(req);
       const formId = requested === "birthdays" ? "birthday" : requested;
+      if (formId === "search") {
+        const query = typeof req.query.q === "string" ? req.query.q : "";
+        res.json({ records: await searchHome(deps, user.id, query) });
+        return;
+      }
       if (formId === "memories") {
         const query = typeof req.query.q === "string" ? req.query.q : "";
         const records = await listFormRecords(deps, user.id, "memories", query);
@@ -72,8 +77,31 @@ export function registerFormHandlers(
       }
       const query = typeof req.query.q === "string" ? req.query.q : "";
       const subnet = typeof req.query.subnet === "string" ? req.query.subnet : "";
-      const records = await listFormRecords(deps, user.id, form.id, query, subnet);
+      const due = typeof req.query.due === "string" ? req.query.due : "";
+      const records = await listFormRecords(deps, user.id, form.id, query, subnet, due);
       res.json(form.id === "birthday" ? { headers: BIRTHDAY_FIELDS, records } : { records });
+    }),
+  );
+
+  router.post(
+    "/records/:formId/:number",
+    options.wrap(async (req, res) => {
+      const user = options.currentUser(res);
+      const formId = formIdFrom(req);
+      const number = Number(req.params.number);
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const action = typeof body.action === "string" ? body.action : "";
+      const confirm = typeof body.confirm === "string" ? body.confirm : "";
+      try {
+        const summary = await actOnRecord(deps, user, formId, number, action, confirm);
+        res.json({ summary });
+      } catch (error) {
+        if (error instanceof FormFieldError) {
+          res.status(422).json({ errors: { [error.field]: error.message } });
+          return;
+        }
+        throw error;
+      }
     }),
   );
 
