@@ -2,10 +2,16 @@ import type { Deps } from "../../app/deps.js";
 import type { Database } from "../../database/types.js";
 import { cidrContains, ipv4ToInt } from "../../forms/checks.js";
 import { birthdayValue, dateValue, idValue, tagsValue, textValue, type FormData } from "../../forms/definition.js";
+import { matchCategory } from "../knowledge/categories.js";
+import { MemoryService } from "../memory/service.js";
+import { indexSavedText } from "../rag/ingest.js";
+import { reminderDelivery } from "../reminders/delivery.js";
+import { parseSchedule, reminderDedupeKey } from "../reminders/schedule.js";
 import type { Book, Contact, Equipment, IpAddress, Location, User } from "../../types/models.js";
 import { BOOK_CATEGORIES, BOOK_FORMATS, BOOK_STATUSES, EQUIPMENT_KINDS, EQUIPMENT_STATUSES, IP_KINDS, LINK_CATEGORIES, LOCATION_KINDS, type BookCategory, type BookFormat, type BookStatus, type EquipmentKind, type EquipmentStatus, type IpKind, type LinkCategory, type LocationKind } from "../../types/models.js";
-import { redactString } from "../../utils/text.js";
-import { toIso } from "../../utils/time.js";
+import { FormFieldError } from "../../utils/errors.js";
+import { cleanText, redactString } from "../../utils/text.js";
+import { formatWhen, toIso } from "../../utils/time.js";
 import { birthdayFields, birthdayEntries, syncBirthdayReminder } from "./birthdays.js";
 
 export interface SavedFormRecord {
@@ -46,6 +52,10 @@ export async function saveFormRecord(deps: Deps, user: User, formId: string, dat
   if (formId === "book") return saveBook(deps.db, user.id, data, at);
   if (formId === "ip") return saveIp(deps.db, user.id, data, at);
   if (formId === "birthday") return saveBirthday(deps, user.id, data, at);
+  if (formId === "reminder") return saveReminder(deps, user, data, at);
+  if (formId === "note") return saveNote(deps, user.id, data, at);
+  if (formId === "remember") return saveRemember(deps, user.id, data);
+  if (formId === "forget") return saveForget(deps, user.id, data);
   throw new Error(`Unknown form ${formId}.`);
 }
 
@@ -242,6 +252,9 @@ export async function listFormRecords(deps: Deps, userId: string, formId: string
   if (formId === "location") return locationRows(await deps.db.listLocations(userId), await deps.db.listEquipment(userId), await deps.db.listContacts(userId), needle);
   if (formId === "book") return bookRows(await deps.db.listBooks(userId), await deps.db.listContacts(userId), needle);
   if (formId === "birthday") return birthdayRows(deps, userId, needle);
+  if (formId === "reminder") return reminderRows(deps, userId, needle);
+  if (formId === "note") return noteRows(deps, userId, needle);
+  if (formId === "remember" || formId === "forget" || formId === "memories") return memoryRows(deps, userId, needle);
   if (formId === "ip") return ipRows(await deps.db.listIpAddresses(userId), await deps.db.listEquipment(userId), await deps.db.listLocations(userId), needle, subnet);
   return [];
 }
@@ -319,6 +332,115 @@ function ipRows(addresses: IpAddress[], equipment: Equipment[], locations: Locat
     }));
 }
 
+async function saveReminder(deps: Deps, user: User, data: FormData, at: string): Promise<SavedFormRecord> {
+  const title = cleanText(textValue(data, "title"), 160);
+  const when = textValue(data, "when");
+  const zone = user.timezone || "Asia/Dubai";
+  const schedule = parseSchedule(when, deps.clock.now().setZone(zone));
+  if (!schedule) {
+    throw new FormFieldError("when", "I couldn't read that time. Try tomorrow at 9 AM, or in 30 minutes.");
+  }
+  const result = await deps.db.insertReminder({
+    userId: user.id,
+    title,
+    message: title,
+    kind: schedule.kind,
+    timezone: zone,
+    nextRunAt: toIso(schedule.at),
+    weekdays: schedule.weekdays,
+    intervalMinutes: schedule.intervalMinutes,
+    status: "active",
+    dedupeKey: reminderDedupeKey({ kind: schedule.kind, title, at: schedule.at, weekday: schedule.weekdays[0] ?? null }),
+    ...reminderDelivery(schedule.kind),
+    createdAt: at,
+  });
+  return { number: result.reminder.reminderNumber, summary: `${result.reminder.title}. Next: ${formatWhen(result.reminder.nextRunAt, zone)}` };
+}
+
+async function saveNote(deps: Deps, userId: string, data: FormData, at: string): Promise<SavedFormRecord> {
+  const content = cleanText(textValue(data, "content"), 8000);
+  const title = cleanText(textValue(data, "title"), 80);
+  const note = await deps.db.insertNote({
+    userId,
+    title,
+    content,
+    category: matchCategory(content),
+    tags: tagsValue(data, "tags"),
+    createdAt: at,
+  });
+  await indexSavedText(deps, {
+    userId,
+    source: "note",
+    sourceId: note.id,
+    sourceNumber: note.noteNumber,
+    title: note.title,
+    text: `${note.title}\n${note.content}`,
+  }).catch((error: unknown) => logFormFailure(deps, error));
+  return { number: note.noteNumber, summary: title };
+}
+
+async function saveRemember(deps: Deps, userId: string, data: FormData): Promise<SavedFormRecord> {
+  const saved = await new MemoryService(deps).storeMemory(userId, textValue(data, "content"), { sourceType: "admin" });
+  if ("error" in saved) throw new FormFieldError("content", saved.error);
+  return { number: saved.memory.memoryNumber, summary: saved.memory.content.slice(0, 80) };
+}
+
+async function saveForget(deps: Deps, userId: string, data: FormData): Promise<SavedFormRecord> {
+  if (textValue(data, "confirm") !== "yes") {
+    throw new FormFieldError("confirm", "Choose Yes to forget this memory.");
+  }
+  const number = Number(textValue(data, "memory_number"));
+  if (!Number.isInteger(number) || number < 1) {
+    throw new FormFieldError("memory_number", "Enter the memory number, such as 2.");
+  }
+  const memory = await deps.db.findMemory(userId, number);
+  if (!memory || memory.deletedAt) throw new FormFieldError("memory_number", `I don't have memory ${number}.`);
+  const expired = await new MemoryService(deps).expireMemory(userId, number);
+  if (!expired) throw new FormFieldError("memory_number", `I don't have memory ${number}.`);
+  return { number, summary: expired.content.slice(0, 80) };
+}
+
+async function reminderRows(deps: Deps, userId: string, query: string): Promise<FormRecordRow[]> {
+  const user = await deps.db.findUserById(userId);
+  const zone = user?.timezone || "Asia/Dubai";
+  return (await deps.db.listReminders(userId))
+    .filter((item) => item.status === "active" && matches(query, [item.title, item.message, item.kind]))
+    .slice(0, 50)
+    .map((item) => ({
+      id: item.id,
+      number: item.reminderNumber,
+      title: item.title,
+      detail: `${item.kind}, next ${formatWhen(item.nextRunAt, zone)}`,
+      createdAt: item.createdAt,
+    }));
+}
+
+async function noteRows(deps: Deps, userId: string, query: string): Promise<FormRecordRow[]> {
+  return (await deps.db.listNotes(userId))
+    .filter((item) => matches(query, [item.title, item.content, item.category, item.tags.join(" ")]))
+    .slice(0, 50)
+    .map((item) => ({
+      id: item.id,
+      number: item.noteNumber,
+      title: item.title,
+      detail: item.category,
+      createdAt: item.createdAt,
+    }));
+}
+
+async function memoryRows(deps: Deps, userId: string, query: string): Promise<FormRecordRow[]> {
+  const memories = await new MemoryService(deps).retrieveMemories(userId, 50);
+  return memories
+    .filter((item) => matches(query, [item.content, item.memoryType, String(item.memoryNumber)]))
+    .map((item) => ({
+      id: item.id,
+      number: item.memoryNumber,
+      title: item.content.slice(0, 120),
+      detail: item.memoryType,
+      createdAt: item.createdAt,
+    }));
+}
+
 function birthdayOnly(item: Contact): boolean {
   return Boolean(item.birthDay && item.birthMonth && !item.email && !item.phone && !item.department && !item.jobTitle && !item.telegramUsername && !item.notes && !item.location && !item.locationId);
 }
@@ -343,7 +465,10 @@ function newest(left: { createdAt: string; equipmentNumber: number }, right: { c
 }
 
 export function confirmationText(formId: string, saved: SavedFormRecord): string {
-  const noun = formId === "equipment" ? "equipment" : formId === "contact" ? "user" : formId === "location" ? "location" : formId === "book" ? "book" : formId === "ip" ? "IP address" : formId === "birthday" ? "birthday" : "link";
+  if (formId === "reminder") return `Scheduled reminder #${saved.number}: ${saved.summary}.`;
+  if (formId === "remember") return `Saved memory #${saved.number}: ${saved.summary}.`;
+  if (formId === "forget") return `Forgot memory #${saved.number}.`;
+  const noun = formId === "equipment" ? "equipment" : formId === "contact" ? "user" : formId === "location" ? "location" : formId === "book" ? "book" : formId === "ip" ? "IP address" : formId === "birthday" ? "birthday" : formId === "note" ? "note" : "link";
   return `Saved ${noun} #${saved.number}: ${saved.summary}.`;
 }
 

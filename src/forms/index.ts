@@ -1,13 +1,26 @@
 import { birthdayForm } from "./birthday.js";
 import { bookForm } from "./book.js";
 import { contactForm } from "./contact.js";
+import { forgetForm, noteForm, rememberForm, reminderForm } from "./copilot.js";
 import { equipmentForm } from "./equipment.js";
 import { ipForm } from "./ipAddress.js";
 import { linkForm } from "./link.js";
 import { locationForm } from "./location.js";
 import type { FormDefinition } from "./definition.js";
 
-export const FORMS: readonly FormDefinition[] = [equipmentForm, contactForm, linkForm, bookForm, locationForm, ipForm, birthdayForm];
+export const FORMS: readonly FormDefinition[] = [
+  equipmentForm,
+  contactForm,
+  linkForm,
+  bookForm,
+  locationForm,
+  ipForm,
+  birthdayForm,
+  reminderForm,
+  noteForm,
+  rememberForm,
+  forgetForm,
+];
 
 export function findForm(id: string): FormDefinition | null {
   return FORMS.find((form) => form.id === id) ?? null;

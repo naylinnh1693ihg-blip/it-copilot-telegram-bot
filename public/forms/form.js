@@ -22,6 +22,10 @@
     if (webApp && webApp.BackButton) webApp.BackButton.hide();
     return;
   }
+  if (view === "memories") {
+    renderMemoryList();
+    return;
+  }
   function telegram() {
     return window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
   }
@@ -186,9 +190,13 @@
     });
   }
 
+  function showsList() {
+    return surface === "admin" || formId === "birthday" || formId === "reminder" || formId === "note" || formId === "remember" || formId === "forget" || formId === "memories";
+  }
+
   function loadRecords(query) {
     var list = document.getElementById("records");
-    if (!list || (surface !== "admin" && formId !== "birthday")) return;
+    if (!list || !showsList()) return;
     var path = apiBase + "/records/" + encodeURIComponent(formId);
     var params = [];
     if (query) params.push("q=" + encodeURIComponent(query));
@@ -252,7 +260,7 @@
 
   function finishSave(body) {
     var another = formId === "location";
-    var stayOpen = another || formId === "birthday";
+    var stayOpen = another || formId === "birthday" || formId === "reminder" || formId === "note" || formId === "remember" || formId === "forget";
     var webApp = telegram();
     if (surface === "miniapp" && webApp && webApp.HapticFeedback) webApp.HapticFeedback.notificationOccurred("success");
     if (surface === "miniapp" && !stayOpen) {
@@ -454,6 +462,18 @@
       .catch(function () {});
   }
 
+  function renderMemoryList() {
+    app.textContent = "";
+    var heading = document.createElement("h1");
+    heading.textContent = "Memories";
+    var list = document.createElement("section");
+    list.id = "records";
+    list.className = "records";
+    app.appendChild(heading);
+    app.appendChild(list);
+    loadRecords("");
+  }
+
   function paintBirthdayCards(list, body) {
     var records = (body && body.records) || [];
     list.textContent = "";
@@ -579,13 +599,13 @@
     if (surface === "miniapp" && webApp && webApp.MainButton) saveButton.hidden = true;
     panel.appendChild(saveButton);
     app.appendChild(panel);
-    if (form.id === "birthday" && surface !== "admin") {
+    if (surface !== "admin" && showsList()) {
       var saved = document.createElement("section");
       saved.className = "records";
       saved.id = "records";
       app.appendChild(saved);
     }
-    if (surface === "admin" || form.id === "birthday") loadRecords("");
+    if (showsList()) loadRecords("");
   }
 
   function bootTelegram(form) {

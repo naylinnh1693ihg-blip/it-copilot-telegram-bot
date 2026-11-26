@@ -29,6 +29,11 @@ const HOME: Array<{ href: string; title: string; description: string; icon: stri
   { href: "/miniapp/location", title: "Location", description: "Sites, floors, and rooms", icon: "⌖" },
   { href: "/miniapp/ip", title: "IP address", description: "Addresses, VLANs, and devices", icon: "#" },
   { href: "/miniapp/birthday", title: "Birthday", description: "Name, date, and how many days are left", icon: "✸" },
+  { href: "/miniapp/reminder", title: "Reminders", description: "A time and what to send", icon: "◷" },
+  { href: "/miniapp/note", title: "Notes", description: "Save a note", icon: "✎" },
+  { href: "/miniapp/remember", title: "Remember", description: "A fact to keep about you", icon: "✦" },
+  { href: "/miniapp/memories", title: "Memories", description: "What I remember", icon: "☰" },
+  { href: "/miniapp/forget", title: "Forget", description: "Forget a memory by number", icon: "⌫" },
 ];
 
 export function formIdForAdminPage(page: string): string | null {
@@ -56,7 +61,7 @@ export const MINIAPP_CSP = [
   "form-action 'self'",
 ].join("; ");
 
-export function renderFormDocument(options: { formId: string; surface: "admin" | "miniapp"; apiBase: string; title: string }): string {
+export function renderFormDocument(options: { formId: string; surface: "admin" | "miniapp"; apiBase: string; title: string; view?: string }): string {
   const formId = escapeHtml(options.formId);
   const apiBase = escapeHtml(options.apiBase);
   const title = escapeHtml(options.title);
@@ -85,7 +90,7 @@ export function renderFormDocument(options: { formId: string; surface: "admin" |
   <body class="surface-${surface}">
     ${nav}
     <main id="app"></main>
-    <script src="/forms/form.js" data-form="${formId}" data-api="${apiBase}" data-surface="${surface}" defer></script>
+    <script src="/forms/form.js" data-form="${formId}" data-api="${apiBase}" data-surface="${surface}"${options.view ? ` data-view="${escapeHtml(options.view)}"` : ""} defer></script>
   </body>
 </html>`;
 }
@@ -113,7 +118,20 @@ export function renderHomeDocument(): string {
 </html>`;
 }
 
+const VIEWS: Record<string, string> = { memories: "Memories" };
+
 export function sendFormDocument(res: Response, options: { formId: string; surface: "admin" | "miniapp"; apiBase: string }): void {
+  const viewTitle = VIEWS[options.formId];
+  if (viewTitle) {
+    if (options.surface === "miniapp") {
+      res.setHeader("Content-Security-Policy", MINIAPP_CSP);
+      res.setHeader("Referrer-Policy", "no-referrer");
+      res.setHeader("X-Content-Type-Options", "nosniff");
+    }
+    res.setHeader("Cache-Control", "no-store");
+    res.type("html").send(renderFormDocument({ ...options, title: viewTitle, view: options.formId }));
+    return;
+  }
   const formId = options.formId === "birthdays" ? "birthday" : options.formId;
   const form = findForm(formId);
   if (!form) {

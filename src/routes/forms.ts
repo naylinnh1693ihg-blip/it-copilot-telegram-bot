@@ -59,6 +59,12 @@ export function registerFormHandlers(
       const user = options.currentUser(res);
       const requested = formIdFrom(req);
       const formId = requested === "birthdays" ? "birthday" : requested;
+      if (formId === "memories") {
+        const query = typeof req.query.q === "string" ? req.query.q : "";
+        const records = await listFormRecords(deps, user.id, "memories", query);
+        res.json({ records });
+        return;
+      }
       const form = findForm(formId);
       if (!form) {
         res.status(404).json({ error: "That form does not exist." });
